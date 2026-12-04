@@ -7,3 +7,8 @@ from app.modules.module_2.exceptions import (
     VulnerabilityNotFoundError,
     VulnerabilityValidationError,
 )
+from app.modules.module_2.implementations import (
+    ConfigurationVulnerability,
+    SoftwareVulnerability,
+    WeakPasswordVulnerability,
+)
