@@ -12,3 +12,4 @@ from app.modules.module_2.implementations import (
     SoftwareVulnerability,
     WeakPasswordVulnerability,
 )
+from app.modules.module_2.repository import VulnerabilityRepository
