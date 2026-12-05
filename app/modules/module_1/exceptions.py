@@ -1,18 +1,23 @@
-# Varlık modülü temel hata sınıfını tanımlar.
-class AssetModuleError(Exception):
+# Varlık modülüne ait tüm özel hataların temel sınıfıdır.
+class AssetError(Exception):
     pass
 
 
-# Geçersiz varlık verisi veya doğrulama hatasını temsil eder.
-class AssetValidationError(AssetModuleError):
+# Varlık alanları veya giriş verileri geçersiz olduğunda fırlatılır.
+class AssetValidationError(AssetError):
     pass
 
 
-# Varlık bulunamadığında fırlatılan hatayı temsil eder.
-class AssetNotFoundError(AssetModuleError):
+# Geçersiz bir varlık durumu geçişi denendiğinde fırlatılır.
+class InvalidAssetStateError(AssetError):
     pass
 
 
-# Geçersiz durum geçişlerinde fırlatılan hatayı temsil eder.
-class InvalidAssetStateError(AssetModuleError):
+# Aranan varlık veya veri dosyası bulunamadığında fırlatılır.
+class AssetNotFoundError(AssetError):
+    pass
+
+
+# Aynı kimliğe sahip ikinci bir varlık eklenmeye çalışıldığında fırlatılır.
+class DuplicateAssetError(AssetError):
     pass
