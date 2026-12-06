@@ -386,3 +386,96 @@ class NetworkDeviceAsset(AssetBase):
             return False
         parts = version.strip().split(".")
         return 2 <= len(parts) <= 4 and all(part.isdigit() for part in parts)
+
+
+# Varlık iş kurallarını depo üzerinden yöneten servis sınıfını tanımlar.
+class AssetService:
+    HIGH_RISK_THRESHOLD = 7.0
+
+    # Servisi verilen veya yeni bir depo ile başlatır.
+    def __init__(self, repository=None):
+        from app.modules.module_1.repository import AssetRepository
+        self._repository = repository if repository is not None else AssetRepository()
+
+    # Servisin kullandığı depoyu döndürür.
+    @property
+    def repository(self):
+        return self._repository
+
+    # Yeni varlığı kaydeder ve geri döndürür.
+    def register_asset(self, asset: AssetBase) -> AssetBase:
+        self._repository.add(asset)
+        return asset
+
+    # Sözlük verisi ve tür adına göre varlık oluşturup kaydeder.
+    def create_asset(self, asset_type: str, data: dict) -> AssetBase:
+        types = {"server": ServerAsset, "workstation": WorkstationAsset, "network": NetworkDeviceAsset}
+        if asset_type not in types:
+            raise AssetValidationError(f"Bilinmeyen varlık türü: {asset_type}")
+        return self.register_asset(types[asset_type].from_dict(data))
+
+    # Kimliğe göre varlığı döndürür.
+    def get_asset(self, asset_id: str) -> AssetBase:
+        return self._repository.get_by_id(asset_id)
+
+    # Varlığın kayıtlı olup olmadığını denetler.
+    def asset_exists(self, asset_id: str) -> bool:
+        return self._repository.exists(asset_id)
+
+    # Varlığı ağdan izole eder.
+    def isolate_asset(self, asset_id: str) -> AssetBase:
+        asset = self._repository.get_by_id(asset_id)
+        asset.isolate()
+        return asset
+
+    # İzole edilmiş varlığı aktif duruma geri alır.
+    def restore_asset(self, asset_id: str) -> AssetBase:
+        asset = self._repository.get_by_id(asset_id)
+        asset.restore()
+        return asset
+
+    # Varlığı emekli duruma alır.
+    def retire_asset(self, asset_id: str) -> AssetBase:
+        asset = self._repository.get_by_id(asset_id)
+        asset.retire()
+        return asset
+
+    # Varlığı depodan kaldırır.
+    def delete_asset(self, asset_id: str) -> AssetBase:
+        return self._repository.remove(asset_id)
+
+    # Polimorfizm örneği 1: farklı varlık türlerinin risk puanlarını tek döngüde hesaplar.
+    def calculate_all_risks(self) -> dict:
+        return {asset.asset_id: asset.calculate_risk_score() for asset in self._repository.list_all()}
+
+    # Polimorfizm örneği 2: her türün kendi özet metnini üreterek rapor oluşturur.
+    def generate_inventory_report(self) -> str:
+        lines = [asset.get_asset_summary() for asset in self._repository.list_all()]
+        return "\n".join(lines) if lines else "Kayıtlı varlık yok."
+
+    # Risk eşiğini aşan yüksek riskli varlıkları döndürür.
+    def get_high_risk_assets(self, threshold: float = None) -> list:
+        limit = self.HIGH_RISK_THRESHOLD if threshold is None else threshold
+        return self._repository.filter_by_min_risk(limit)
+
+    # Yüksek riskli aktif varlıkları otomatik olarak izole eder.
+    def auto_isolate_high_risk(self, threshold: float = None) -> list:
+        isolated = []
+        for asset in self.get_high_risk_assets(threshold):
+            if asset.status == "active":
+                asset.isolate()
+                isolated.append(asset)
+        return isolated
+
+    # Tüm varlıkların ortalama risk puanını hesaplar.
+    def average_risk(self) -> float:
+        scores = list(self.calculate_all_risks().values())
+        return round(sum(scores) / len(scores), 2) if scores else 0.0
+
+    # Varlık sayılarını durum ve tür bazında özetler.
+    def get_statistics(self) -> dict:
+        stats = {"total": len(self._repository), "by_status": self._repository.count_by_status(), "by_type": {}}
+        for asset in self._repository.list_all():
+            name = type(asset).__name__
+            stats["by_type"][name] = stats["by_type"].get(name, 0) + 1
+        return stats
