@@ -298,3 +298,91 @@ class NetworkDeviceAsset(AssetBase):
     def port_count(self, value: int) -> None:
         if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
             raise AssetValidationError("Port sayısı sıfırdan büyük bir tam sayı olmalıdır.")
+        if value < self._active_ports:
+            raise AssetValidationError("Toplam port sayısı aktif port sayısından küçük olamaz.")
+        self._port_count = value
+
+    # Ağ cihazının türünü döndürür.
+    @property
+    def device_type(self) -> str:
+        return self._device_type
+
+    # Cihaz türünü desteklenen türlere göre doğrular.
+    @device_type.setter
+    def device_type(self, value: str) -> None:
+        if not isinstance(value, str) or value not in self.VALID_DEVICE_TYPES:
+            raise AssetValidationError(f"Geçersiz ağ cihazı türü: {value}")
+        self._device_type = value
+
+    # Cihazda kullanılan aktif port sayısını döndürür.
+    @property
+    def active_ports(self) -> int:
+        return self._active_ports
+
+    # Aktif port sayısını sıfır ile toplam port sayısı arasında doğrular.
+    @active_ports.setter
+    def active_ports(self, value: int) -> None:
+        if isinstance(value, bool) or not isinstance(value, int) or not (0 <= value <= self._port_count):
+            raise AssetValidationError("Aktif port sayısı 0 ile toplam port sayısı arasında olmalıdır.")
+        self._active_ports = value
+
+    # Cihazın yerleşik yazılım sürümünü döndürür.
+    @property
+    def firmware_version(self) -> str:
+        return self._firmware_version
+
+    # Yerleşik yazılım sürümünü boş olmayacak biçimde doğrular.
+    @firmware_version.setter
+    def firmware_version(self, value: str) -> None:
+        if not self.is_valid_firmware(value):
+            raise AssetValidationError(f"Geçersiz firmware sürümü: {value}")
+        self._firmware_version = value.strip()
+
+    # Aktif port kullanım yüzdesini hesaplar.
+    def calculate_port_utilization(self) -> float:
+        return round((self._active_ports / self._port_count) * 100.0, 2)
+
+    # Cihazın firmware sürümünü günceller ve geçmişe kaydeder.
+    def update_firmware(self, new_version: str) -> None:
+        old_version = self._firmware_version
+        self.firmware_version = new_version
+        self._record_event(f"Firmware güncellendi: {old_version} -> {self._firmware_version}")
+
+    # Ağ cihazının türü, kritikliği ve port yoğunluğuna göre risk puanını hesaplar.
+    def calculate_risk_score(self) -> float:
+        if self.status == "retired":
+            return 0.0
+        utilization_ratio = self._active_ports / self._port_count
+        score = self.get_criticality_weight(self.criticality) * 1.8
+        score += self.DEVICE_RISK_FACTORS[self._device_type]
+        score += utilization_ratio * 2.0
+        if self.status == "isolated":
+            score *= 0.3
+        return round(min(score, 10.0), 2)
+
+    # Ağ cihazının teknik özet bilgisini metin olarak döndürür.
+    def get_asset_summary(self) -> str:
+        return (
+            f"Ağ Cihazı {self.name} ({self.ip_address}) | Tür: {self._device_type} | "
+            f"Port: {self._active_ports}/{self._port_count} (%{self.calculate_port_utilization()}) | "
+            f"FW: {self._firmware_version} | Risk: {self.calculate_risk_score()}"
+        )
+
+    # Ağ cihazı alanlarını temel sözlüğe ekleyerek dışa aktarır.
+    def to_dict(self) -> Dict[str, Any]:
+        data = super().to_dict()
+        data.update({
+            "port_count": self._port_count,
+            "device_type": self._device_type,
+            "active_ports": self._active_ports,
+            "firmware_version": self._firmware_version,
+        })
+        return data
+
+    # Firmware sürüm metninin nokta ile ayrılmış sayısal biçimde olduğunu denetler.
+    @staticmethod
+    def is_valid_firmware(version: Any) -> bool:
+        if not isinstance(version, str) or not version.strip():
+            return False
+        parts = version.strip().split(".")
+        return 2 <= len(parts) <= 4 and all(part.isdigit() for part in parts)
