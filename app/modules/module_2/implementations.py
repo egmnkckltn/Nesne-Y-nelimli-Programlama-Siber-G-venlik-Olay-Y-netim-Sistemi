@@ -1,7 +1,10 @@
 from datetime import date
 from app.modules.module_2.base import VulnerabilityBase
-from app.modules.module_2.exceptions import VulnerabilityValidationError
-
+from app.modules.module_2.exceptions import (
+    VulnerabilityLockedError,
+    VulnerabilityValidationError,
+)
+from app.modules.module_2.repository import VulnerabilityRepository
 
 # Yazılım ve paket kaynaklı güvenlik zafiyetlerini temsil eder.
 class SoftwareVulnerability(VulnerabilityBase):
@@ -189,3 +192,183 @@ class WeakPasswordVulnerability(VulnerabilityBase):
     # Parola zafiyetinin metin çıktısını döndürür.
     def __str__(self) -> str:
         return f"{super().__str__()} | Hesap: {self.account_type}"
+
+    # Zafiyet iş kurallarını ve raporlama işlemlerini yöneten servis sınıfını tanımlar.
+class VulnerabilityService:
+    # Zafiyet deposunu ve varsa varlık deposunu başlatır.
+    def __init__(self, repository: VulnerabilityRepository, asset_repository=None) -> None:
+        if not isinstance(repository, VulnerabilityRepository):
+            raise VulnerabilityValidationError("Geçerli bir VulnerabilityRepository nesnesi verilmelidir.")
+        self._repository = repository
+        self._asset_repository = asset_repository
+
+    # Bağlı varlığın sistemde kayıtlı olup olmadığını doğrular.
+    def _validate_asset_exists(self, asset_id: str) -> None:
+        if self._asset_repository is None:
+            return
+        if hasattr(self._asset_repository, "exists"):
+            if not self._asset_repository.exists(asset_id):
+                raise VulnerabilityValidationError(f"Sistemde kayıtlı varlık bulunamadı: {asset_id}")
+            return
+        if hasattr(self._asset_repository, "get_by_id"):
+            try:
+                self._asset_repository.get_by_id(asset_id)
+            except Exception as exc:
+                raise VulnerabilityValidationError(f"Sistemde kayıtlı varlık bulunamadı: {asset_id}") from exc
+
+    # Hazır bir zafiyet nesnesini varlık kontrolü yaparak kaydeder.
+    def register_vulnerability(self, vulnerability: VulnerabilityBase) -> VulnerabilityBase:
+        if not isinstance(vulnerability, VulnerabilityBase):
+            raise VulnerabilityValidationError("Geçersiz zafiyet nesnesi.")
+        self._validate_asset_exists(vulnerability.asset_id)
+        self._repository.add(vulnerability)
+        return vulnerability
+
+    # Yeni bir yazılım zafiyeti oluşturur ve depoya kaydeder.
+    def create_software_vulnerability(
+        self,
+        vuln_id: str,
+        asset_id: str,
+        title: str,
+        severity_score: float,
+        due_date: date,
+        cve_id: str,
+        affected_package: str,
+    ) -> SoftwareVulnerability:
+        vuln = SoftwareVulnerability(
+            vuln_id=vuln_id,
+            asset_id=asset_id,
+            title=title,
+            severity_score=severity_score,
+            due_date=due_date,
+            cve_id=cve_id,
+            affected_package=affected_package,
+        )
+        self.register_vulnerability(vuln)
+        return vuln
+
+    # Yeni bir yapılandırma zafiyeti oluşturur ve depoya kaydeder.
+    def create_configuration_vulnerability(
+        self,
+        vuln_id: str,
+        asset_id: str,
+        title: str,
+        severity_score: float,
+        due_date: date,
+        service_name: str,
+        misconfig_detail: str,
+    ) -> ConfigurationVulnerability:
+        vuln = ConfigurationVulnerability(
+            vuln_id=vuln_id,
+            asset_id=asset_id,
+            title=title,
+            severity_score=severity_score,
+            due_date=due_date,
+            service_name=service_name,
+            misconfig_detail=misconfig_detail,
+        )
+        self.register_vulnerability(vuln)
+        return vuln
+
+    # Yeni bir zayıf parola zafiyeti oluşturur ve depoya kaydeder.
+    def create_weak_password_vulnerability(
+        self,
+        vuln_id: str,
+        asset_id: str,
+        title: str,
+        severity_score: float,
+        due_date: date,
+        account_type: str,
+        policy_issue: str,
+    ) -> WeakPasswordVulnerability:
+        vuln = WeakPasswordVulnerability(
+            vuln_id=vuln_id,
+            asset_id=asset_id,
+            title=title,
+            severity_score=severity_score,
+            due_date=due_date,
+            account_type=account_type,
+            policy_issue=policy_issue,
+        )
+        self.register_vulnerability(vuln)
+        return vuln
+
+    # Zafiyetin durumunu iş kurallarına uygun şekilde günceller.
+    def change_status(self, vuln_id: str, new_status: str) -> VulnerabilityBase:
+        vuln = self._repository.get_by_id(vuln_id)
+        if vuln.status == "fixed":
+            raise VulnerabilityLockedError(f"Giderilmiş zafiyet değiştirilemez: {vuln_id}")
+        vuln.transition_status(new_status)
+        self._repository.update(vuln)
+        return vuln
+
+    # Açık bir zafiyetin önem puanını günceller.
+    def update_severity(self, vuln_id: str, new_score: float) -> VulnerabilityBase:
+        vuln = self._repository.get_by_id(vuln_id)
+        if vuln.status == "fixed":
+            raise VulnerabilityLockedError(f"Giderilmiş zafiyetin puanı değiştirilemez: {vuln_id}")
+        vuln.severity_score = new_score
+        self._repository.update(vuln)
+        return vuln
+
+    # Belirtilen zafiyete teknik inceleme notu ekler.
+    def add_note_to_vulnerability(self, vuln_id: str, note: str) -> None:
+        vuln = self._repository.get_by_id(vuln_id)
+        vuln.add_note(note)
+        self._repository.update(vuln)
+
+    # Kimliği verilen zafiyeti sistemden siler.
+    def remove_vulnerability(self, vuln_id: str) -> None:
+        self._repository.delete(vuln_id)
+
+    # Kimliği verilen zafiyet kaydını getirir.
+    def get_vulnerability(self, vuln_id: str) -> VulnerabilityBase:
+        return self._repository.get_by_id(vuln_id)
+
+    # Belirli bir varlığa ait tüm zafiyetleri listeler.
+    def get_asset_vulnerabilities(self, asset_id: str) -> list[VulnerabilityBase]:
+        return self._repository.filter_by_asset(asset_id)
+
+    # Son giderilme tarihi geçmiş açık zafiyetleri döndürür.
+    def get_overdue_vulnerabilities(self, reference_date: date | None = None) -> list[VulnerabilityBase]:
+        return self._repository.filter_overdue(reference_date)
+
+    # Öncelik indeksine göre en kritik zafiyetleri sıralı döndürür.
+    def get_top_critical_vulnerabilities(self, limit: int = 5) -> list[VulnerabilityBase]:
+        if limit <= 0:
+            raise VulnerabilityValidationError("Listeleme limiti 0'dan büyük olmalıdır.")
+        active_items = [item for item in self._repository.list_all() if item.status in ("open", "in_fix")]
+        sorted_items = sorted(active_items, key=lambda item: item.calculate_priority_index(), reverse=True)
+        return sorted_items[:limit]
+
+    # Açık zafiyetlerin toplam tahmini düzeltme süresini saat olarak hesaplar.
+    def calculate_total_fix_effort(self, asset_id: str | None = None) -> int:
+        items = self._repository.filter_by_asset(asset_id) if asset_id else self._repository.list_all()
+        return sum(item.estimate_fix_effort() for item in items if item.status in ("open", "in_fix"))
+
+    # Tüm zafiyetler için çok biçimli düzeltme önerisi raporu üretir.
+    def generate_remediation_report(self, asset_id: str | None = None) -> list[str]:
+        items = self._repository.filter_by_asset(asset_id) if asset_id else self._repository.list_all()
+        report_lines = []
+        for item in items:
+            line = (
+                f"[{item.vuln_id}] Öncelik: {item.calculate_priority_index()} | "
+                f"Süre: {item.estimate_fix_effort()}s | Plan: {item.get_remediation_plan()}"
+            )
+            report_lines.append(line)
+        return report_lines
+
+    # Zafiyetlerin durum bazlı sayısal dağılımını döndürür.
+    def get_status_summary(self) -> dict[str, int]:
+        summary = {status: 0 for status in VulnerabilityBase.VALID_STATUSES}
+        for item in self._repository.list_all():
+            summary[item.status] += 1
+        return summary
+
+    # Zafiyetlerin önem derecesine göre sayısal dağılımını döndürür.
+    def get_severity_distribution(self) -> dict[str, int]:
+        distribution = {"critical": 0, "high": 0, "medium": 0, "low": 0}
+        for item in self._repository.list_all():
+            level = VulnerabilityBase.classify_severity(item.severity_score)
+            distribution[level] += 1
+        return distribution
