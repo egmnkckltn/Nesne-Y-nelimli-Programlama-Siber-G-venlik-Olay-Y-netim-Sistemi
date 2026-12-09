@@ -5,15 +5,19 @@ from datetime import date, timedelta
 import unittest
 from app.modules.module_2.base import VulnerabilityBase
 from app.modules.module_2.exceptions import (
+    DuplicateVulnerabilityError,
     InvalidVulnerabilityTransitionError,
+    VulnerabilityLockedError,
+    VulnerabilityNotFoundError,
     VulnerabilityValidationError,
 )
 from app.modules.module_2.implementations import (
     ConfigurationVulnerability,
     SoftwareVulnerability,
+    VulnerabilityService,
     WeakPasswordVulnerability,
 )
-
+from app.modules.module_2.repository import VulnerabilityRepository
 
 # Zafiyet sınıflarının oluşturulmasını ve alan doğrulamalarını test eder.
 class TestVulnerabilityModelsAndValidation(unittest.TestCase):
@@ -224,6 +228,224 @@ class TestVulnerabilityLifecycleAndPolymorphism(unittest.TestCase):
         self.assertIn("VULN-10", str(self.soft_vuln))
         self.assertIn("SoftwareVulnerability", repr(self.soft_vuln))
 
+# Servis testlerinde varlık doğrulaması için kullanılan basit depo taklidi.
+class DummyAssetRepository:
+    # Kayıtlı varlık kimliklerini saklar.
+    def __init__(self, asset_ids: list[str]) -> None:
+        self._asset_ids = set(asset_ids)
 
+    # Varlık kimliğinin kayıtlı olup olmadığını döndürür.
+    def exists(self, asset_id: str) -> bool:
+        return asset_id in self._asset_ids
+
+
+# VulnerabilityRepository ekleme, güncelleme, silme ve filtreleme işlemlerini test eder.
+class TestVulnerabilityRepository(unittest.TestCase):
+    # Her test öncesi örnek depo ve zafiyet kayıtlarını hazırlar.
+    def setUp(self) -> None:
+        self.today = date.today()
+        self.repo = VulnerabilityRepository()
+        self.v1 = SoftwareVulnerability(
+            "VULN-101", "AST-01", "OpenSSL Açığı", 9.2, self.today + timedelta(days=3), "CVE-2026-4001", "openssl"
+        )
+        self.v2 = ConfigurationVulnerability(
+            "VULN-102", "AST-01", "Zayıf SSH Ayarı", 6.5, self.today - timedelta(days=1), "sshd", "PermitRootLogin yes"
+        )
+        self.v3 = WeakPasswordVulnerability(
+            "VULN-103", "AST-02", "Zayıf Admin Parolası", 8.5, self.today + timedelta(days=2), "admin", "123456 kullanımı"
+        )
+
+    # Ekleme, kimlikle getirme, uzunluk ve üyelik kontrollerini test eder.
+    def test_add_get_exists_len_and_contains(self) -> None:
+        self.repo.add(self.v1)
+        self.repo.add(self.v2)
+        self.assertEqual(len(self.repo), 2)
+        self.assertEqual(self.repo.count(), 2)
+        self.assertTrue(self.repo.exists("VULN-101"))
+        self.assertIn("VULN-102", self.repo)
+        self.assertNotIn("VULN-999", self.repo)
+        self.assertEqual(self.repo.get_by_id("VULN-101"), self.v1)
+
+    # Mükerrer kayıt ve geçersiz tür eklemede hata fırlatıldığını test eder.
+    def test_duplicate_and_invalid_add_raise_errors(self) -> None:
+        self.repo.add(self.v1)
+        with self.assertRaises(DuplicateVulnerabilityError):
+            self.repo.add(self.v1)
+        with self.assertRaises(VulnerabilityValidationError):
+            self.repo.add("gecersiz_nesne")
+
+    # Güncelleme, silme ve olmayan kayıt hatalarını test eder.
+    def test_update_and_delete_operations(self) -> None:
+        self.repo.add(self.v1)
+        self.v1.severity_score = 7.4
+        self.repo.update(self.v1)
+        self.assertEqual(self.repo.get_by_id("VULN-101").severity_score, 7.4)
+
+        self.repo.delete("VULN-101")
+        self.assertEqual(len(self.repo), 0)
+        with self.assertRaises(VulnerabilityNotFoundError):
+            self.repo.get_by_id("VULN-101")
+        with self.assertRaises(VulnerabilityNotFoundError):
+            self.repo.delete("VULN-101")
+        with self.assertRaises(VulnerabilityNotFoundError):
+            self.repo.update(self.v2)
+
+    # Varlık kimliği ve durum bazlı filtreleme metotlarını test eder.
+    def test_filter_by_asset_and_status(self) -> None:
+        self.repo.add(self.v1)
+        self.repo.add(self.v2)
+        self.repo.add(self.v3)
+        self.v2.transition_status("in_fix")
+        self.repo.update(self.v2)
+
+        ast1_items = self.repo.filter_by_asset("AST-01")
+        self.assertEqual(len(ast1_items), 2)
+        self.assertEqual(len(self.repo.filter_by_status("in_fix")), 1)
+        self.assertEqual(len(self.repo.filter_by_status("open")), 2)
+        with self.assertRaises(VulnerabilityValidationError):
+            self.repo.filter_by_status("hatali_durum")
+
+    # Önem puanı eşiği ve aralık filtrelerini test eder.
+    def test_filter_by_severity_and_range(self) -> None:
+        self.repo.add(self.v1)
+        self.repo.add(self.v2)
+        self.repo.add(self.v3)
+
+        high_items = self.repo.filter_by_min_severity(8.5)
+        self.assertEqual(len(high_items), 2)
+        range_items = self.repo.filter_by_severity_range(6.0, 8.6)
+        self.assertEqual(len(range_items), 2)
+
+        with self.assertRaises(VulnerabilityValidationError):
+            self.repo.filter_by_min_severity(True)
+        with self.assertRaises(VulnerabilityValidationError):
+            self.repo.filter_by_severity_range(9.0, 5.0)
+
+    # Kritik zafiyetler, gecikmiş kayıtlar ve temizleme işlemini test eder.
+    def test_filter_critical_overdue_and_clear(self) -> None:
+        self.repo.add(self.v1)
+        self.repo.add(self.v2)
+        self.repo.add(self.v3)
+
+        self.assertEqual(len(self.repo.filter_critical()), 2)
+        overdue = self.repo.filter_overdue(reference_date=self.today)
+        self.assertEqual(len(overdue), 1)
+        self.assertEqual(overdue[0].vuln_id, "VULN-102")
+
+        self.repo.clear()
+        self.assertEqual(len(self.repo), 0)
+
+
+# VulnerabilityService iş kuralları ve raporlama metotlarını test eder.
+class TestVulnerabilityService(unittest.TestCase):
+    # Her test öncesi servis, depo ve varlık kontrolünü hazırlar.
+    def setUp(self) -> None:
+        self.today = date.today()
+        self.repo = VulnerabilityRepository()
+        self.asset_repo = DummyAssetRepository(["AST-01", "AST-02"])
+        self.service = VulnerabilityService(self.repo, asset_repository=self.asset_repo)
+
+    # Servis kurulumunu ve kayıtlı olmayan varlık kontrolünü test eder.
+    def test_service_initialization_and_asset_validation(self) -> None:
+        with self.assertRaises(VulnerabilityValidationError):
+            VulnerabilityService("gecersiz_depo")
+
+        with self.assertRaises(VulnerabilityValidationError):
+            self.service.create_software_vulnerability(
+                "VULN-201", "AST-YOK", "Geçersiz Varlık", 7.0, self.today + timedelta(days=5), "CVE-2026-5001", "curl"
+            )
+
+    # Servis üzerinden üç farklı zafiyet türünün oluşturulmasını test eder.
+    def test_create_methods_register_vulnerabilities(self) -> None:
+        v1 = self.service.create_software_vulnerability(
+            "VULN-201", "AST-01", "Curl Açığı", 9.0, self.today + timedelta(days=4), "CVE-2026-5001", "curl"
+        )
+        v2 = self.service.create_configuration_vulnerability(
+            "VULN-202", "AST-01", "Açık Dizin Listeleme", 6.0, self.today + timedelta(days=6), "apache", "Indexes On"
+        )
+        v3 = self.service.create_weak_password_vulnerability(
+            "VULN-203", "AST-02", "Varsayılan Servis Şifresi", 8.5, self.today + timedelta(days=2), "admin", "Kısa parola"
+        )
+        self.assertEqual(self.repo.count(), 3)
+        self.assertEqual(self.service.get_vulnerability("VULN-201"), v1)
+        self.assertEqual(len(self.service.get_asset_vulnerabilities("AST-01")), 2)
+        self.assertEqual(v2.service_name, "apache")
+        self.assertEqual(v3.account_type, "admin")
+
+    # Durum güncelleme ve giderilmiş kaydın kilitlenmesini test eder.
+    def test_change_status_and_locked_vulnerability(self) -> None:
+        self.service.create_software_vulnerability(
+            "VULN-204", "AST-01", "Nginx Açığı", 8.0, self.today + timedelta(days=5), "CVE-2026-5002", "nginx"
+        )
+        self.service.change_status("VULN-204", "in_fix")
+        self.service.change_status("VULN-204", "fixed")
+        self.assertEqual(self.service.get_vulnerability("VULN-204").status, "fixed")
+
+        with self.assertRaises(VulnerabilityLockedError):
+            self.service.change_status("VULN-204", "open")
+        with self.assertRaises(VulnerabilityLockedError):
+            self.service.update_severity("VULN-204", 9.5)
+
+    # Açık zafiyette puan güncelleme, not ekleme ve silmeyi test eder.
+    def test_update_severity_add_note_and_remove(self) -> None:
+        self.service.create_configuration_vulnerability(
+            "VULN-205", "AST-02", "TLS Ayarı", 5.5, self.today + timedelta(days=3), "nginx", "TLSv1 aktif"
+        )
+        updated = self.service.update_severity("VULN-205", 7.8)
+        self.assertEqual(updated.severity_score, 7.8)
+
+        self.service.add_note_to_vulnerability("VULN-205", "Konfigürasyon güncellenecek.")
+        self.assertEqual(updated.get_notes(), ["Konfigürasyon güncellenecek."])
+
+        self.service.remove_vulnerability("VULN-205")
+        self.assertFalse(self.repo.exists("VULN-205"))
+
+    # En kritik aktif zafiyetlerin öncelik indeksine göre sıralanmasını test eder.
+    def test_top_critical_vulnerabilities_and_invalid_limit(self) -> None:
+        self.service.create_software_vulnerability(
+            "VULN-206", "AST-01", "Kritik RCE", 9.0, self.today + timedelta(days=2), "CVE-2026-5003", "openssh"
+        )
+        self.service.create_configuration_vulnerability(
+            "VULN-207", "AST-01", "Orta Yapılandırma", 6.0, self.today + timedelta(days=5), "redis", "Auth kapalı"
+        )
+        self.service.create_weak_password_vulnerability(
+            "VULN-208", "AST-02", "Zayıf Admin", 8.5, self.today + timedelta(days=1), "admin", "Basit parola"
+        )
+
+        top_two = self.service.get_top_critical_vulnerabilities(limit=2)
+        self.assertEqual([item.vuln_id for item in top_two], ["VULN-206", "VULN-208"])
+        with self.assertRaises(VulnerabilityValidationError):
+            self.service.get_top_critical_vulnerabilities(limit=0)
+
+    # Toplam düzeltme eforu ve çok biçimli çözüm raporu üretimini test eder.
+    def test_calculate_total_fix_effort_and_remediation_report(self) -> None:
+        self.service.create_software_vulnerability(
+            "VULN-209", "AST-01", "Paket Açığı", 8.2, self.today + timedelta(days=3), "CVE-2026-5004", "sudo"
+        )
+        self.service.create_configuration_vulnerability(
+            "VULN-210", "AST-01", "Port Açığı", 6.4, self.today + timedelta(days=4), "ufw", "21/tcp açık"
+        )
+        self.assertEqual(self.service.calculate_total_fix_effort("AST-01"), 8)
+        report = self.service.generate_remediation_report("AST-01")
+        self.assertEqual(len(report), 2)
+        self.assertIn("VULN-209", report[0])
+        self.assertIn("sudo", report[0])
+
+    # Durum ve önem seviyesi dağılım özetlerini test eder.
+    def test_status_summary_and_severity_distribution(self) -> None:
+        self.service.create_software_vulnerability(
+            "VULN-211", "AST-01", "Kritik Açık", 9.4, self.today + timedelta(days=2), "CVE-2026-5005", "kernel"
+        )
+        self.service.create_configuration_vulnerability(
+            "VULN-212", "AST-02", "Düşük Açık", 3.2, self.today + timedelta(days=9), "ftp", "Banner bilgisi"
+        )
+        self.service.change_status("VULN-211", "in_fix")
+
+        status_summary = self.service.get_status_summary()
+        severity_dist = self.service.get_severity_distribution()
+        self.assertEqual(status_summary["in_fix"], 1)
+        self.assertEqual(status_summary["open"], 1)
+        self.assertEqual(severity_dist["critical"], 1)
+        self.assertEqual(severity_dist["low"], 1)
 if __name__ == "__main__":
     unittest.main()
