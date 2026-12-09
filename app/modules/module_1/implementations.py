@@ -1,7 +1,7 @@
 from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 from app.modules.module_1.base import AssetBase
 from app.modules.module_1.exceptions import (
     AssetNotFoundError,
@@ -650,9 +650,17 @@ class AssetService:
 
     # Birim bazında varlık sayısı, kritik sayı ve risk ortalamasını raporlar.
     def calculate_unit_risk_report(self) -> Dict[str, Dict[str, Union[int, float]]]:
+        return self._build_risk_report(lambda asset: asset.owner_unit)
+
+    # Varlık türü bazında aynı raporu üretir; risk her alt sınıfın kendi hesabıyla bulunur.
+    def calculate_type_risk_report(self) -> Dict[str, Dict[str, Union[int, float]]]:
+        return self._build_risk_report(lambda asset: type(asset).__name__)
+
+    # Varlıkları verilen anahtara göre gruplayıp sayı, kritik sayı ve risk özetini çıkarır.
+    def _build_risk_report(self, key_func: Callable[[AssetBase], str]) -> Dict[str, Dict[str, Union[int, float]]]:
         grouped: Dict[str, List[AssetBase]] = {}
         for asset in self._repository:
-            grouped.setdefault(asset.owner_unit, []).append(asset)
+            grouped.setdefault(key_func(asset), []).append(asset)
 
         report: Dict[str, Dict[str, Union[int, float]]] = {}
         for unit, assets in grouped.items():

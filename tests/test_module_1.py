@@ -263,6 +263,15 @@ class TestAssetService(unittest.TestCase):
     def test_inventory_summaries(self):
         self.assertEqual(len(self.service.generate_inventory_summaries()), 3)
 
+    # Tür bazlı risk raporunun her alt sınıf için ayrı satır ürettiğini doğrular.
+    def test_type_risk_report(self):
+        report = self.service.calculate_type_risk_report()
+        self.assertEqual(set(report), {"ServerAsset", "WorkstationAsset", "NetworkDeviceAsset"})
+        self.assertEqual(report["ServerAsset"]["asset_count"], 1)
+        net_risk = round(self.service.get_asset("NET-01").calculate_risk_score(), 2)
+        self.assertEqual(report["NetworkDeviceAsset"]["max_risk"], net_risk)
+        self.assertEqual(self.service.calculate_unit_risk_report()["Bilgi İşlem"]["asset_count"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

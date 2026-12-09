@@ -94,7 +94,9 @@ class AssetBase(ABC):
     def criticality(self, value: str) -> None:
         if not isinstance(value, str) or value not in self.VALID_CRITICALITIES:
             raise AssetValidationError(f"Geçersiz kritiklik düzeyi: {value}")
-        self._criticality = value# Varlığın mevcut durumunu döndürür.
+        self._criticality = value
+
+    # Varlığın mevcut durumunu döndürür.
     @property
     def status(self) -> str:
         return self._status
