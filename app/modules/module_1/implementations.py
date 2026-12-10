@@ -7,6 +7,7 @@ from app.modules.module_1.exceptions import (
     AssetNotFoundError,
     AssetValidationError,
     DuplicateAssetError,
+    InvalidAssetStateError,
 )
 from typing import TYPE_CHECKING
 
@@ -567,6 +568,19 @@ class AssetService:
         asset.retire()
         self._repository.update(asset)
         self._add_audit(f"Varlık emekliye ayrıldı: {asset.asset_id}")
+        return asset
+
+    # Varlığı başka bir birime devreder; emekli varlığa ve aynı birime devir reddedilir.
+    def transfer_asset(self, asset_id: str, new_unit: str) -> AssetBase:
+        asset = self._repository.get_by_id(asset_id)
+        if asset.status == "retired":
+            raise InvalidAssetStateError(f"Emekli varlık devredilemez: {asset.asset_id}")
+        if isinstance(new_unit, str) and new_unit.strip() == asset.owner_unit:
+            raise AssetValidationError(f"Varlık zaten bu birimde: {asset.owner_unit}")
+        old_unit = asset.owner_unit
+        asset.owner_unit = new_unit
+        self._repository.update(asset)
+        self._add_audit(f"Varlık devredildi: {asset.asset_id} ({old_unit} -> {asset.owner_unit})")
         return asset
 
     # Kimliği verilen varlığı döndürür.

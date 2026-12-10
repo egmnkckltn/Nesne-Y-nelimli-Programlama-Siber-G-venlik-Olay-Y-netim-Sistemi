@@ -272,6 +272,19 @@ class TestAssetService(unittest.TestCase):
         self.assertEqual(report["NetworkDeviceAsset"]["max_risk"], net_risk)
         self.assertEqual(self.service.calculate_unit_risk_report()["Bilgi İşlem"]["asset_count"], 2)
 
+    # Birim devrinin kaydı güncellediğini, aynı birime ve emekli varlığa devri reddettiğini doğrular.
+    def test_transfer_asset(self):
+        moved = self.service.transfer_asset("WS-01", "İnsan Kaynakları")
+        self.assertEqual(moved.owner_unit, "İnsan Kaynakları")
+        self.assertEqual(self.service.list_by_unit("Muhasebe"), [])
+        with self.assertRaises(AssetValidationError):
+            self.service.transfer_asset("WS-01", "İnsan Kaynakları")
+        with self.assertRaises(AssetValidationError):
+            self.service.transfer_asset("WS-01", "   ")
+        self.service.retire_asset("SRV-01")
+        with self.assertRaises(InvalidAssetStateError):
+            self.service.transfer_asset("SRV-01", "Muhasebe")
+
 
 if __name__ == "__main__":
     unittest.main()
