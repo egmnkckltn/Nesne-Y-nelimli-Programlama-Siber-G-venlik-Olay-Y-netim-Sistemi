@@ -327,7 +327,8 @@ class TestVulnerabilityRepository(unittest.TestCase):
         self.repo.add(self.v2)
         self.repo.add(self.v3)
 
-        self.assertEqual(len(self.repo.filter_critical()), 2)
+        self.assertEqual(len(self.repo.filter_critical()), 1)
+        self.assertEqual(self.repo.filter_critical()[0].vuln_id, "VULN-101")
         overdue = self.repo.filter_overdue(reference_date=self.today)
         self.assertEqual(len(overdue), 1)
         self.assertEqual(overdue[0].vuln_id, "VULN-102")
@@ -447,5 +448,125 @@ class TestVulnerabilityService(unittest.TestCase):
         self.assertEqual(status_summary["open"], 1)
         self.assertEqual(severity_dist["critical"], 1)
         self.assertEqual(severity_dist["low"], 1)
+# Yalnızca get_by_id sunan harici varlık deposu davranışını taklit eder.
+class GetByIdOnlyAssetRepository:
+    # Geçerli varlık kimliklerini saklar.
+    def __init__(self, asset_ids: list[str]) -> None:
+        self._asset_ids = set(asset_ids)
+
+    # Varlık yoksa hata fırlatır, varsa kimliği döndürür.
+    def get_by_id(self, asset_id: str) -> str:
+        if asset_id not in self._asset_ids:
+            raise KeyError(asset_id)
+        return asset_id
+
+
+# Alt sınıf sınır değerlerini ve servis kenar senaryolarını test eder.
+class TestVulnerabilityEdgeCases(unittest.TestCase):
+    # Her test öncesi ortak tarih ve servis nesnelerini hazırlar.
+    def setUp(self) -> None:
+        self.today = date.today()
+        self.repo = VulnerabilityRepository()
+        self.service = VulnerabilityService(self.repo)
+
+    # Tüm alt sınıfların farklı puan ve hesap türlerindeki efor hesaplarını test eder.
+    def test_fix_effort_and_priority_boundaries(self) -> None:
+        low_soft = SoftwareVulnerability(
+            "V-301", "AST-01", "Düşük Paket Hatası", 3.5, self.today + timedelta(days=5), "CVE-2026-6001", "zlib"
+        )
+        mid_soft = SoftwareVulnerability(
+            "V-302", "AST-01", "Orta Paket Hatası", 6.0, self.today + timedelta(days=5), "CVE-2026-6002", "curl"
+        )
+        low_conf = ConfigurationVulnerability(
+            "V-303", "AST-01", "Düşük Yapılandırma", 5.0, self.today + timedelta(days=5), "dns", "Banner açık"
+        )
+        user_pass = WeakPasswordVulnerability(
+            "V-304", "AST-02", "Standart Kullanıcı Parolası", 6.0, self.today + timedelta(days=5), "user", "Kısa şifre"
+        )
+        svc_pass = WeakPasswordVulnerability(
+            "V-305", "AST-02", "Servis Hesabı Parolası", 7.0, self.today + timedelta(days=5), "service", "Süresiz parola"
+        )
+
+        self.assertEqual(low_soft.estimate_fix_effort(), 2)
+        self.assertEqual(mid_soft.estimate_fix_effort(), 4)
+        self.assertEqual(low_conf.estimate_fix_effort(), 2)
+        self.assertEqual(user_pass.estimate_fix_effort(), 1)
+        self.assertEqual(svc_pass.estimate_fix_effort(), 1)
+        self.assertEqual(user_pass.calculate_priority_index(), 6.5)
+        self.assertEqual(svc_pass.calculate_priority_index(), 7.5)
+
+    # Yapılandırma ve parola alt sınıflarının from_dict üretimini test eder.
+    def test_configuration_and_weak_password_from_dict(self) -> None:
+        conf = ConfigurationVulnerability.from_dict(
+            {
+                "vuln_id": "V-306",
+                "asset_id": "AST-01",
+                "title": "Hatalı CORS Ayarı",
+                "severity_score": 6.2,
+                "due_date": (self.today + timedelta(days=3)).isoformat(),
+                "service_name": "api-gateway",
+                "misconfig_detail": "Access-Control-Allow-Origin *",
+            }
+        )
+        weak = WeakPasswordVulnerability.from_dict(
+            {
+                "vuln_id": "V-307",
+                "asset_id": "AST-02",
+                "title": "Zayıf Servis Parolası",
+                "severity_score": 7.4,
+                "due_date": (self.today + timedelta(days=2)).isoformat(),
+                "account_type": "service",
+                "policy_issue": "Varsayılan parola değiştirilmemiş",
+            }
+        )
+        self.assertEqual(conf.service_name, "api-gateway")
+        self.assertIn("api-gateway", str(conf))
+        self.assertEqual(weak.account_type, "service")
+        self.assertIn("service", str(weak))
+
+    # Yalnızca get_by_id metoduna sahip varlık deposu ile doğrulamayı test eder.
+    def test_service_asset_validation_with_get_by_id_fallback(self) -> None:
+        fallback_repo = GetByIdOnlyAssetRepository(["AST-10"])
+        service = VulnerabilityService(VulnerabilityRepository(), asset_repository=fallback_repo)
+        created = service.create_configuration_vulnerability(
+            "V-308", "AST-10", "SSH Port Açığı", 6.5, self.today + timedelta(days=4), "sshd", "Port 22 herkese açık"
+        )
+        self.assertEqual(created.asset_id, "AST-10")
+        with self.assertRaises(VulnerabilityValidationError):
+            service.create_configuration_vulnerability(
+                "V-309", "AST-99", "Kayıtsız Varlık", 6.5, self.today + timedelta(days=4), "sshd", "Hata testi"
+            )
+
+    # Kapatılmış ve kabul edilmiş zafiyetlerin efor ve öncelik listesi dışında kalmasını test eder.
+    def test_closed_and_accepted_excluded_from_effort_and_top_critical(self) -> None:
+        self.service.create_software_vulnerability(
+            "V-310", "AST-01", "Kapatılacak Açık", 9.5, self.today + timedelta(days=2), "CVE-2026-6010", "openssl"
+        )
+        self.service.create_configuration_vulnerability(
+            "V-311", "AST-01", "Kabul Edilen Risk", 7.8, self.today + timedelta(days=3), "nginx", "Eski şifreleme"
+        )
+        self.service.create_weak_password_vulnerability(
+            "V-312", "AST-02", "Aktif Zafiyet", 8.0, self.today - timedelta(days=1), "admin", "Basit parola"
+        )
+        self.service.change_status("V-310", "in_fix")
+        self.service.change_status("V-310", "fixed")
+        self.service.change_status("V-311", "accepted")
+
+        self.assertEqual(self.service.calculate_total_fix_effort(), 3)
+        top_items = self.service.get_top_critical_vulnerabilities(limit=5)
+        self.assertEqual([item.vuln_id for item in top_items], ["V-312"])
+        overdue = self.service.get_overdue_vulnerabilities(reference_date=self.today)
+        self.assertEqual([item.vuln_id for item in overdue], ["V-312"])
+
+    # Geçersiz nesne kaydı ve bulunamayan kayıt hatalarını test eder.
+    def test_invalid_inputs_and_missing_records_in_service_and_repo(self) -> None:
+        with self.assertRaises(VulnerabilityValidationError):
+            self.service.register_vulnerability("gecersiz")
+        with self.assertRaises(VulnerabilityValidationError):
+            self.repo.update("gecersiz")
+        with self.assertRaises(VulnerabilityNotFoundError):
+            self.service.update_severity("V-404", 5.0)
+        with self.assertRaises(VulnerabilityNotFoundError):
+            self.service.add_note_to_vulnerability("V-404", "Not eklenemez")
 if __name__ == "__main__":
     unittest.main()

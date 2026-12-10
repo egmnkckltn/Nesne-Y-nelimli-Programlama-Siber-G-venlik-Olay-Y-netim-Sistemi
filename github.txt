@@ -1,0 +1,4 @@
+Ekip No ve Ekip Adı: 20 - MenTan
+Repo Bağlantısı: https://github.com/egmnkckltn/Nesne-Y-nelimli-Programlama-Siber-G-venlik-Olay-Y-netim-Sistemi
+Egemen Küçükaltun - egmnkckltn
+Ömer Tan - omertan5
