@@ -285,6 +285,14 @@ class TestAssetService(unittest.TestCase):
         with self.assertRaises(InvalidAssetStateError):
             self.service.transfer_asset("SRV-01", "Muhasebe")
 
+    # İzole varlıkların birime göre sayıldığını, geri alınınca sayımdan düştüğünü doğrular.
+    def test_count_isolated_by_unit(self):
+        self.assertEqual(self.service.count_isolated_by_unit(), {})
+        self.service.isolate_asset("WS-01", "test")
+        self.assertEqual(self.service.count_isolated_by_unit(), {self.service.get_asset("WS-01").owner_unit: 1})
+        self.service.restore_asset("WS-01", "test")
+        self.assertEqual(self.service.count_isolated_by_unit(), {})
+
 
 if __name__ == "__main__":
     unittest.main()

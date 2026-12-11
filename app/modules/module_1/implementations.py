@@ -583,6 +583,13 @@ class AssetService:
         self._add_audit(f"Varlık devredildi: {asset.asset_id} ({old_unit} -> {asset.owner_unit})")
         return asset
 
+    # İzole edilmiş varlıkları sahip birime göre gruplayıp sayar.
+    def count_isolated_by_unit(self) -> Dict[str, int]:
+        counts: Dict[str, int] = {}
+        for asset in self._repository.filter_by_status("isolated"):
+            counts[asset.owner_unit] = counts.get(asset.owner_unit, 0) + 1
+        return counts
+
     # Kimliği verilen varlığı döndürür.
     def get_asset(self, asset_id: str) -> AssetBase:
         return self._repository.get_by_id(asset_id)
